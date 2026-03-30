@@ -2,17 +2,15 @@ import sys
 import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-import torch
 import pandas as pd
+import torch
 from torch.utils.data import DataLoader
 from torchvision import transforms
-from sklearn.model_selection import train_test_split
 from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
+from sklearn.model_selection import train_test_split
 
-from src.dataset import SkinDataset
+from src.dataset import SkinDataset, LABEL_MAP_3CLASS, CLASS_NAMES_3
 from src.model import get_model
-
-CLASS_NAMES = ["akiec", "bcc", "bkl", "df", "mel", "nv", "vasc"]
 
 transform = transforms.Compose([
     transforms.Resize((224, 224)),
@@ -20,6 +18,7 @@ transform = transforms.Compose([
 ])
 
 df = pd.read_csv("data/raw/metadata/HAM10000_metadata.csv")
+df = df[df["dx"].isin(LABEL_MAP_3CLASS.keys())].reset_index(drop=True)
 
 train_df, val_df = train_test_split(
     df,
@@ -34,8 +33,8 @@ val_loader = DataLoader(val_dataset, batch_size=32, shuffle=False, num_workers=0
 device = "cuda" if torch.cuda.is_available() else "cpu"
 print("Using device:", device)
 
-model = get_model()
-model.load_state_dict(torch.load("models/model.pth", map_location=device))
+model = get_model(num_classes=3)
+model.load_state_dict(torch.load("models/model_3class_best_acc.pth", map_location=device))
 model.to(device)
 model.eval()
 
@@ -57,7 +56,7 @@ acc = accuracy_score(all_labels, all_preds)
 print(f"\nValidation Accuracy: {acc:.4f}\n")
 
 print("Classification Report:")
-print(classification_report(all_labels, all_preds, target_names=CLASS_NAMES))
+print(classification_report(all_labels, all_preds, target_names=CLASS_NAMES_3))
 
 print("Confusion Matrix:")
 print(confusion_matrix(all_labels, all_preds))

@@ -2,22 +2,32 @@ import sys
 import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+import numpy as np
+import pandas as pd
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
 from torchvision import transforms
-import pandas as pd
 from sklearn.model_selection import train_test_split
+from sklearn.utils.class_weight import compute_class_weight
 
-from src.dataset import SkinDataset
+from src.dataset import SkinDataset, LABEL_MAP_3CLASS
 from src.model import get_model
 
-transform = transforms.Compose([
+train_transform = transforms.Compose([
+    transforms.Resize((224, 224)),
+    transforms.RandomHorizontalFlip(),
+    transforms.RandomRotation(10),
+    transforms.ToTensor()
+])
+
+val_transform = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.ToTensor()
 ])
 
 df = pd.read_csv("data/raw/metadata/HAM10000_metadata.csv")
+df = df[df["dx"].isin(LABEL_MAP_3CLASS.keys())].reset_index(drop=True)
 
 train_df, val_df = train_test_split(
     df,
@@ -26,8 +36,8 @@ train_df, val_df = train_test_split(
     stratify=df["dx"]
 )
 
-train_dataset = SkinDataset(train_df, "data/raw/images", transform)
-val_dataset = SkinDataset(val_df, "data/raw/images", transform)
+train_dataset = SkinDataset(train_df, "data/raw/images", train_transform)
+val_dataset = SkinDataset(val_df, "data/raw/images", val_transform)
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
 print("Using device:", device)
@@ -50,28 +60,30 @@ val_loader = DataLoader(
     pin_memory=(device == "cuda")
 )
 
-model = get_model().to(device)
-from sklearn.utils.class_weight import compute_class_weight
-import numpy as np
-
-labels = df["dx"].map({
-    "akiec":0,"bcc":1,"bkl":2,"df":3,"mel":4,"nv":5,"vasc":6
-}).values
-
+mapped_labels = df["dx"].map(LABEL_MAP_3CLASS).values
 class_weights = compute_class_weight(
     class_weight="balanced",
-    classes=np.unique(labels),
-    y=labels
+    classes=np.unique(mapped_labels),
+    y=mapped_labels
 )
+class_weights = torch.tensor(class_weights, dtype=torch.float)
 
-class_weights = torch.tensor(class_weights, dtype=torch.float).to(device)
+# soften class weights to avoid overpredicting cancer too aggressively
+class_weights = class_weights / class_weights.sum()
+class_weights = class_weights * 3.0
+class_weights = class_weights.to(device)
 
+print("Class Weights:", class_weights)
+
+model = get_model(num_classes=3).to(device)
 criterion = nn.CrossEntropyLoss(weight=class_weights)
 optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
+scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=5, gamma=0.5)
 
 best_val_loss = float("inf")
+best_val_acc = 0.0
 
-for epoch in range(5):
+for epoch in range(15):
     model.train()
     running_loss = 0.0
 
@@ -88,7 +100,7 @@ for epoch in range(5):
         running_loss += loss.item()
 
         if batch_idx % 50 == 0:
-            print(f"Epoch {epoch+1}/5 | Train Batch {batch_idx}/{len(train_loader)} | Loss: {loss.item():.4f}")
+            print(f"Epoch {epoch+1}/15 | Train Batch {batch_idx}/{len(train_loader)} | Loss: {loss.item():.4f}")
 
     train_loss = running_loss / len(train_loader)
 
@@ -113,11 +125,25 @@ for epoch in range(5):
     val_loss /= len(val_loader)
     val_acc = correct / total
 
-    print(f"Epoch {epoch+1} completed | Train Loss: {train_loss:.4f} | Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.4f}")
+    print(
+        f"Epoch {epoch+1} completed | "
+        f"Train Loss: {train_loss:.4f} | "
+        f"Val Loss: {val_loss:.4f} | "
+        f"Val Acc: {val_acc:.4f}"
+    )
 
     if val_loss < best_val_loss:
         best_val_loss = val_loss
-        torch.save(model.state_dict(), "models/model.pth")
-        print("Best model saved.")
+        torch.save(model.state_dict(), "models/model_3class.pth")
+        print("Best 3-class model saved (by val loss).")
+
+    if val_acc > best_val_acc:
+        best_val_acc = val_acc
+        torch.save(model.state_dict(), "models/model_3class_best_acc.pth")
+        print("Best 3-class model saved (by val acc).")
+
+    scheduler.step()
 
 print("Training finished.")
+print(f"Best Val Loss: {best_val_loss:.4f}")
+print(f"Best Val Acc: {best_val_acc:.4f}")

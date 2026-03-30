@@ -15,29 +15,21 @@ from torchvision import transforms
 from src.model import get_model
 
 CLASS_NAMES = {
-    0: "Actinic keratoses / Intraepithelial carcinoma (akiec)",
-    1: "Basal cell carcinoma (bcc)",
-    2: "Benign keratosis-like lesions (bkl)",
-    3: "Dermatofibroma (df)",
-    4: "Melanoma (mel)",
-    5: "Melanocytic nevi (nv)",
-    6: "Vascular lesions (vasc)"
+    0: "Benign",
+    1: "Non-melanoma",
+    2: "Melanoma"
 }
 
 SHORT_NAMES = {
-    0: "akiec",
-    1: "bcc",
-    2: "bkl",
-    3: "df",
-    4: "mel",
-    5: "nv",
-    6: "vasc"
+    0: "benign",
+    1: "non_melanoma",
+    2: "melanoma"
 }
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
-model = get_model()
-model.load_state_dict(torch.load("models/model.pth", map_location=device))
+model = get_model(num_classes=3)
+model.load_state_dict(torch.load("models/model_3class_best_acc.pth", map_location=device))
 model.to(device)
 model.eval()
 
@@ -88,27 +80,25 @@ if file is not None:
         probs = torch.softmax(output, dim=1)
         pred = torch.argmax(probs, dim=1).item()
         confidence = probs[0, pred].item() * 100
-        top_probs, top_idxs = torch.topk(probs, 3)
+        top_probs, top_idxs = torch.topk(probs, min(3, probs.shape[1]))
 
     st.subheader("Prediction")
     st.write(f"**Primary Prediction:** {CLASS_NAMES[pred]}")
     st.write(f"**Confidence:** {confidence:.2f}%")
 
-    st.subheader("Top 3 Predictions")
-    for i in range(3):
+    st.subheader("Top Predictions")
+    for i in range(top_idxs.shape[1]):
         idx = top_idxs[0, i].item()
         prob = top_probs[0, i].item() * 100
         st.write(f"{i+1}. {CLASS_NAMES[idx]} — {prob:.2f}%")
 
     st.subheader("Recommendation")
-    if SHORT_NAMES[pred] == "mel":
+    if SHORT_NAMES[pred] == "melanoma":
         st.error("High-risk prediction: possible melanoma. Immediate dermatologist consultation is recommended.")
-    elif SHORT_NAMES[pred] in ["bcc", "akiec"]:
-        st.warning("Potentially suspicious lesion. Dermatology review is recommended.")
-    elif SHORT_NAMES[pred] in ["bkl", "df", "vasc"]:
-        st.info("Moderate/low-risk lesion type predicted. Clinical confirmation is still advised.")
-    elif SHORT_NAMES[pred] == "nv":
-        st.success("Likely benign lesion. Continue monitoring, but consult a dermatologist for confirmation if needed.")
+    elif SHORT_NAMES[pred] == "non_melanoma":
+        st.warning("Suspicious lesion detected. Dermatology review is recommended.")
+    else:
+        st.success("Likely benign lesion. Clinical confirmation is still advised.")
 
     cam = generate_gradcam(model, x)
 
@@ -119,3 +109,5 @@ if file is not None:
 
     st.subheader("Model Attention (Grad-CAM)")
     st.image(overlay, caption="Highlighted Region of Interest", use_container_width=True)
+
+    st.caption("This system is for academic decision support only and not a substitute for professional medical diagnosis.")
