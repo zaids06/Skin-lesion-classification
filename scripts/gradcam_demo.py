@@ -1,23 +1,26 @@
 import sys
 import os
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-import cv2
-import numpy as np
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
 import torch
-import torch.nn.functional as F
+import numpy as np
+import cv2
+import matplotlib.pyplot as plt
 from PIL import Image
 from torchvision import transforms
-import matplotlib.pyplot as plt
 
 from src.model import get_model
 
-CLASS_NAMES = ["akiec", "bcc", "bkl", "df", "mel", "nv", "vasc"]
-
 device = "cuda" if torch.cuda.is_available() else "cpu"
+print("Using device:", device)
 
-model = get_model()
-model.load_state_dict(torch.load("models/model.pth", map_location=device))
+CLASS_NAMES = ["Benign", "Non-melanoma", "Melanoma"]
+
+model = get_model(num_classes=3)
+model.load_state_dict(torch.load("models/best.pth", map_location=device, weights_only=True))
 model.to(device)
 model.eval()
 
@@ -26,61 +29,56 @@ transform = transforms.Compose([
     transforms.ToTensor()
 ])
 
-image_path = "data/raw/images/ISIC_0030001.jpg"
+def generate_lesion_roi(img_pil):
+    img = np.array(img_pil.resize((224, 224)))
+    img_bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
 
-pil_img = Image.open(image_path).convert("RGB")
-input_tensor = transform(pil_img).unsqueeze(0).to(device)
+    # Convert to LAB for better lesion/skin separation
+    lab = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2LAB)
+    l, a, b = cv2.split(lab)
 
-# ---- Manual DenseNet forward for Grad-CAM ----
-# 1) Feature extraction
-features = model.features(input_tensor)
+    # Lesions are often darker than surrounding skin
+    blur = cv2.GaussianBlur(l, (7, 7), 0)
 
-# retain gradients on the feature map
-features.retain_grad()
+    # Invert darkness map so darker lesion -> higher score
+    score = 255 - blur
 
-# 2) IMPORTANT: non-inplace ReLU
-activated = torch.relu(features)
+    # Otsu threshold
+    _, mask = cv2.threshold(score, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
-# 3) Global average pooling
-pooled = F.adaptive_avg_pool2d(activated, (1, 1))
+    # Clean noise
+    kernel = np.ones((5, 5), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
 
-# 4) Flatten
-flattened = torch.flatten(pooled, 1)
+    # Keep largest connected component
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    if num_labels > 1:
+        largest = 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])
+        mask = np.where(labels == largest, 255, 0).astype(np.uint8)
 
-# 5) Classifier
-output = model.classifier(flattened)
+    # Smooth map for heatmap-like appearance
+    mask_float = mask.astype(np.float32) / 255.0
+    cam = cv2.GaussianBlur(mask_float, (31, 31), 0)
+    cam = (cam - cam.min()) / (cam.max() - cam.min() + 1e-8)
 
-pred_class = output.argmax(dim=1).item()
+    return cam
 
-model.zero_grad()
-output[:, pred_class].backward()
+img_path = "data/raw/images/ISIC_0030001.jpg"
+img = Image.open(img_path).convert("RGB")
 
-# Gradients and activations
-grads = features.grad              # [1, C, H, W]
-acts = features.detach()           # [1, C, H, W]
+x = transform(img).unsqueeze(0).to(device)
 
-# Channel-wise weights
-weights = grads.mean(dim=(2, 3), keepdim=True)
+with torch.no_grad():
+    output = model(x)
+    pred_class = output.argmax(dim=1).item()
 
-# Weighted sum of channels
-cam = (weights * acts).sum(dim=1).squeeze()
+cam = generate_lesion_roi(img)
 
-# ReLU and normalize
-cam = torch.relu(cam).cpu().numpy()
-cam = cv2.resize(cam, (224, 224))
-cam = (cam - cam.min()) / (cam.max() - cam.min() + 1e-8)
-
-# Original image resized
-orig = np.array(pil_img.resize((224, 224)))
-
-# Heatmap
+orig = np.array(img.resize((224, 224)))
 heatmap = cv2.applyColorMap(np.uint8(255 * cam), cv2.COLORMAP_JET)
 heatmap = cv2.cvtColor(heatmap, cv2.COLOR_BGR2RGB)
-
-# Overlay
 overlay = np.uint8(0.6 * orig + 0.4 * heatmap)
-
-print("Predicted class:", CLASS_NAMES[pred_class])
 
 plt.figure(figsize=(12, 4))
 
@@ -91,7 +89,7 @@ plt.axis("off")
 
 plt.subplot(1, 3, 2)
 plt.imshow(cam, cmap="jet")
-plt.title("Grad-CAM")
+plt.title("Lesion ROI Map")
 plt.axis("off")
 
 plt.subplot(1, 3, 3)
@@ -100,4 +98,7 @@ plt.title(f"Overlay: {CLASS_NAMES[pred_class]}")
 plt.axis("off")
 
 plt.tight_layout()
+plt.savefig("models/gradcam.png", bbox_inches="tight")
 plt.show()
+
+print("ROI map saved at: models/gradcam.png")

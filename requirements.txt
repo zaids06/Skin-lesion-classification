@@ -1,10 +1,45 @@
-torch
-torchvision
-numpy
-pandas
-scikit-learn
-opencv-python
-matplotlib
-seaborn
-albumentations
-streamlit
+# ---------------- Python ----------------
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# ---------------- Virtual Env ----------------
+venv/
+env/
+.venv/
+
+# ---------------- OS ----------------
+.DS_Store
+Thumbs.db
+
+# ---------------- IDE ----------------
+.vscode/
+.idea/
+
+# ---------------- Logs ----------------
+*.log
+
+# ---------------- Data ----------------
+data/
+data/raw/
+data/processed/
+
+# ---------------- Models ----------------
+# Keep ONLY best.pth
+models/*
+!models/best.pth
+
+# ---------------- Outputs ----------------
+*.png
+*.jpg
+*.jpeg
+*.pkl
+
+# ---------------- Streamlit ----------------
+.streamlit/
+
+# ---------------- Misc ----------------
+*.csv
+*.zip
+*.tar.gz

@@ -1,20 +1,45 @@
-# Dataset 
-data/
-
-# Model weights
-models/
-
-# Python cache
+# ---------------- Python ----------------
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
 
-# Virtual environment
+# ---------------- Virtual Env ----------------
 venv/
-.env/
+env/
+.venv/
 
-# Jupyter / temp
-.ipynb_checkpoints/
-
-# OS files
+# ---------------- OS ----------------
 .DS_Store
 Thumbs.db
+
+# ---------------- IDE ----------------
+.vscode/
+.idea/
+
+# ---------------- Logs ----------------
+*.log
+
+# ---------------- Data ----------------
+data/
+data/raw/
+data/processed/
+
+# ---------------- Models ----------------
+# Keep ONLY best.pth
+models/*
+!models/best.pth
+
+# ---------------- Outputs ----------------
+*.png
+*.jpg
+*.jpeg
+*.pkl
+
+# ---------------- Streamlit ----------------
+.streamlit/
+
+# ---------------- Misc ----------------
+*.csv
+*.zip
+*.tar.gz
