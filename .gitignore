@@ -1,45 +1,44 @@
-# ---------------- Python ----------------
+# Python
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
 
-# ---------------- Virtual Env ----------------
+# Virtual environments
 venv/
 env/
 .venv/
 
-# ---------------- OS ----------------
-.DS_Store
-Thumbs.db
-
-# ---------------- IDE ----------------
+# IDE
 .vscode/
 .idea/
 
-# ---------------- Logs ----------------
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
 *.log
 
-# ---------------- Data ----------------
+# Data
 data/
 data/raw/
 data/processed/
 
-# ---------------- Models ----------------
-# Keep ONLY best.pth
+# Models
 models/*
 !models/best.pth
 
-# ---------------- Outputs ----------------
+# Generated outputs
 *.png
 *.jpg
 *.jpeg
 *.pkl
 
-# ---------------- Streamlit ----------------
+# Streamlit
 .streamlit/
 
-# ---------------- Misc ----------------
+# Misc
 *.csv
 *.zip
 *.tar.gz
