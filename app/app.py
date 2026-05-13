@@ -1,7 +1,6 @@
 import sys
 import os
 
-# Fix import path
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
@@ -14,68 +13,152 @@ from PIL import Image
 from torchvision import transforms
 
 from src.model import get_model
+from src.auth_db import (
+    init_db,
+    register_doctor,
+    login_doctor,
+    create_patient,
+    search_patients,
+    get_patient_by_code,
+    save_report,
+    get_reports_for_patient,
+)
 
 # ---------------- PAGE CONFIG ----------------
 st.set_page_config(
-    page_title="Clinical Skin Lesion Classification System",
+    page_title="Skin Lesion Application",
     page_icon="🩺",
     layout="wide"
 )
 
+# ---------------- INIT DB ----------------
+init_db()
+
+# ---------------- SESSION STATE ----------------
+if "logged_in" not in st.session_state:
+    st.session_state.logged_in = False
+if "doctor" not in st.session_state:
+    st.session_state.doctor = None
+if "selected_patient_code" not in st.session_state:
+    st.session_state.selected_patient_code = ""
+
 # ---------------- CUSTOM CSS ----------------
 st.markdown("""
 <style>
-.main {
-    background-color: #f7f9fc;
+html, body, [class*="css"]  {
+    font-family: 'Segoe UI', sans-serif;
 }
-.block-container {
-    padding-top: 1.5rem;
-    padding-bottom: 1rem;
+
+.main > div {
+    padding-top: 1rem;
 }
-.title-box {
-    background: linear-gradient(90deg, #0f172a, #1e3a8a);
-    padding: 1.2rem 1.5rem;
-    border-radius: 16px;
+
+.hero {
+    background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 100%);
+    border-radius: 20px;
+    padding: 1.4rem 1.6rem;
     color: white;
     margin-bottom: 1rem;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
 }
-.subtle-text {
-    color: #cbd5e1;
-    font-size: 0.95rem;
+
+.hero-title {
+    font-size: 2rem;
+    font-weight: 700;
+    margin-bottom: 0.2rem;
 }
-.metric-card {
+
+.hero-sub {
+    font-size: 0.98rem;
+    color: #dbeafe;
+}
+
+.card {
     background: white;
+    border: 1px solid #e5e7eb;
+    border-radius: 18px;
     padding: 1rem 1.1rem;
-    border-radius: 14px;
-    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
-    border: 1px solid #e5e7eb;
-    margin-bottom: 0.8rem;
-}
-.section-card {
-    background: white;
-    padding: 1rem 1.2rem;
-    border-radius: 16px;
-    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
-    border: 1px solid #e5e7eb;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
     margin-bottom: 1rem;
 }
-.prediction-box {
-    font-size: 1.05rem;
-    font-weight: 600;
+
+.card-title {
+    font-size: 1.08rem;
+    font-weight: 700;
+    color: #0f172a;
+    margin-bottom: 0.8rem;
+}
+
+.small-muted {
+    color: #64748b;
+    font-size: 0.88rem;
+}
+
+.patient-chip {
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    color: #1e3a8a;
+    padding: 0.4rem 0.65rem;
+    border-radius: 10px;
+    font-size: 0.88rem;
+    display: inline-block;
+    margin: 0.15rem 0.25rem 0.15rem 0;
+}
+
+.metric-box {
+    background: #f8fafc;
+    border-radius: 14px;
+    padding: 0.9rem;
+    border: 1px solid #e2e8f0;
+    text-align: center;
+}
+
+.metric-label {
+    font-size: 0.85rem;
+    color: #64748b;
+}
+
+.metric-value {
+    font-size: 1.35rem;
+    font-weight: 700;
     color: #0f172a;
 }
-.small-note {
-    font-size: 0.85rem;
-    color: #475569;
+
+.report-card {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 0.8rem 0.9rem;
+    margin-bottom: 0.6rem;
+}
+
+.section-divider {
+    margin-top: 0.4rem;
+    margin-bottom: 0.6rem;
+}
+
+[data-testid="stSidebar"] {
+    background: #0f172a;
+}
+
+[data-testid="stSidebar"] * {
+    color: white !important;
+}
+
+.sidebar-card {
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 14px;
+    padding: 0.8rem;
+    margin-bottom: 1rem;
 }
 </style>
 """, unsafe_allow_html=True)
 
-# ---------------- CONFIG ----------------
+# ---------------- MODEL CONFIG ----------------
 device = "cuda" if torch.cuda.is_available() else "cpu"
 CLASS_NAMES = ["Benign", "Non-melanoma", "Melanoma"]
 
-# ---------------- LOAD MODEL ----------------
 @st.cache_resource
 def load_model():
     model = get_model(num_classes=3)
@@ -88,13 +171,12 @@ def load_model():
 
 model = load_model()
 
-# ---------------- TRANSFORM ----------------
 transform = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.ToTensor()
 ])
 
-# ---------------- LESION ROI FUNCTION ----------------
+# ---------------- ROI FUNCTION ----------------
 def generate_lesion_roi(img_pil):
     img = np.array(img_pil.resize((224, 224)))
     img_bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
@@ -122,131 +204,301 @@ def generate_lesion_roi(img_pil):
 
     return cam
 
-# ---------------- HELPERS ----------------
+def lesion_present_from_roi(cam, area_threshold=0.03, mean_threshold=0.08):
+    active_area = (cam > 0.35).mean()
+    mean_activation = cam.mean()
+    lesion_found = not (active_area < area_threshold or mean_activation < mean_threshold)
+    return lesion_found, active_area, mean_activation
+
+def get_interpretation(pred):
+    if pred == 2:
+        return "High-risk lesion pattern detected, consistent with melanoma class. Recommend priority diagnostic review."
+    elif pred == 1:
+        return "Suspicious lesion pattern detected, consistent with the non-melanoma class. Correlate with dermoscopic and clinical findings."
+    return "Lesion classified as benign. Clinical correlation is still advised to confirm the assessment."
+
+def get_uncertain_interpretation():
+    return (
+        "Lesion region detected, but classification confidence is low. "
+        "Please review clinically or use a clearer dermoscopic image."
+    )
+
 def get_risk_label(pred):
     if pred == 2:
         return "High Risk"
     elif pred == 1:
-        return "Suspicious"
+        return "Moderate Risk"
     return "Low Risk"
 
-def get_interpretation(pred):
-    if pred == 2:
-        return (
-            "High-risk lesion pattern detected, consistent with the melanoma class. "
-            "Priority diagnostic review and clinical correlation are recommended."
-        )
-    elif pred == 1:
-        return (
-            "Suspicious lesion pattern detected, consistent with the non-melanoma class. "
-            "Correlate with dermoscopic and clinical findings."
-        )
-    return (
-        "Lesion classified as benign. Clinical correlation is still advised "
-        "to confirm the assessment."
+# ---------------- HEADER ----------------
+def render_header(title, subtitle):
+    st.markdown(f"""
+    <div class="hero">
+        <div class="hero-title">{title}</div>
+        <div class="hero-sub">{subtitle}</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+# ---------------- AUTH SCREEN ----------------
+def auth_screen():
+    render_header(
+        "🩺 Skin Lesion Application",
+        "Doctor authentication, patient management, image analysis, and report storage"
     )
 
-# ---------------- HEADER ----------------
-st.markdown("""
-<div class="title-box">
-    <h2 style="margin-bottom: 0.2rem;">🩺 Clinical Skin Lesion Classification System</h2>
-    <div class="subtle-text">
-        AI-assisted classification of dermoscopic images with prediction confidence and lesion-region visualization
-    </div>
-</div>
-""", unsafe_allow_html=True)
+    col1, col2, col3 = st.columns([1, 1.2, 1])
 
-# ---------------- SIDEBAR ----------------
-with st.sidebar:
-    st.header("System Info")
-    st.write(f"**Device:** {device.upper()}")
-    st.write("**Model:** DenseNet-based classifier")
-    st.write("**Classes:** Benign / Non-melanoma / Melanoma")
-    st.markdown("---")
-    st.caption("This tool is intended for clinical decision support.")
+    with col2:
+        tab1, tab2 = st.tabs(["Login", "Register"])
 
-# ---------------- FILE UPLOAD ----------------
-file = st.file_uploader("Upload dermoscopic image", type=["jpg", "jpeg", "png"])
+        with tab1:
+            st.markdown('<div class="card">', unsafe_allow_html=True)
+            st.markdown('<div class="card-title">Doctor Login</div>', unsafe_allow_html=True)
+            with st.form("login_form"):
+                email = st.text_input("Email")
+                password = st.text_input("Password", type="password")
+                submitted = st.form_submit_button("Login", use_container_width=True)
 
-if file is not None:
-    img = Image.open(file).convert("RGB")
-    x = transform(img).unsqueeze(0).to(device)
+                if submitted:
+                    ok, msg, doctor = login_doctor(email, password)
+                    if ok:
+                        st.session_state.logged_in = True
+                        st.session_state.doctor = doctor
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    with torch.no_grad():
-        output = model(x)
-        probs = torch.softmax(output, dim=1)
-        pred = torch.argmax(probs, dim=1).item()
-        confidence = probs[0, pred].item() * 100
-        top_probs, top_idxs = torch.topk(probs, min(3, probs.shape[1]))
+        with tab2:
+            st.markdown('<div class="card">', unsafe_allow_html=True)
+            st.markdown('<div class="card-title">Doctor Registration</div>', unsafe_allow_html=True)
+            with st.form("register_form"):
+                full_name = st.text_input("Full Name")
+                email = st.text_input("Email", key="reg_email")
+                password = st.text_input("Password", type="password", key="reg_pass")
+                confirm = st.text_input("Confirm Password", type="password")
+                submitted = st.form_submit_button("Register", use_container_width=True)
 
-    cam = generate_lesion_roi(img)
+                if submitted:
+                    if password != confirm:
+                        st.error("Passwords do not match.")
+                    elif len(password) < 6:
+                        st.error("Password must be at least 6 characters.")
+                    else:
+                        ok, msg = register_doctor(full_name, email, password)
+                        if ok:
+                            st.success(msg)
+                        else:
+                            st.error(msg)
+            st.markdown('</div>', unsafe_allow_html=True)
 
-    orig = np.array(img.resize((224, 224)))
-    heatmap = cv2.applyColorMap(np.uint8(255 * cam), cv2.COLORMAP_JET)
-    heatmap = cv2.cvtColor(heatmap, cv2.COLOR_BGR2RGB)
-    overlay = np.uint8(0.6 * orig + 0.4 * heatmap)
+# ---------------- MAIN APP ----------------
+def main_app():
+    doctor = st.session_state.doctor
 
-    # ---------------- MAIN LAYOUT ----------------
-    left, right = st.columns([1.05, 1], gap="large")
+    render_header(
+        "Clinical Skin Lesion Classification System",
+        f"Logged in as Dr. {doctor['full_name']} • AI-assisted prediction, lesion-region visualization, and patient report storage"
+    )
 
+    # -------- SIDEBAR --------
+    with st.sidebar:
+        st.markdown('<div class="sidebar-card">', unsafe_allow_html=True)
+        st.subheader("Doctor Panel")
+        st.write(f"**Doctor:** {doctor['full_name']}")
+        st.write(f"**Email:** {doctor['email']}")
+        st.markdown('</div>', unsafe_allow_html=True)
+
+        if st.button("Logout", use_container_width=True):
+            st.session_state.logged_in = False
+            st.session_state.doctor = None
+            st.session_state.selected_patient_code = ""
+            st.rerun()
+
+    st.markdown('<div class="section-divider"></div>', unsafe_allow_html=True)
+
+    left, center, right = st.columns([1.05, 1.2, 1.25], gap="large")
+
+    # -------- LEFT COLUMN --------
     with left:
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
-        st.subheader("Input Image")
-        st.image(img, caption="Uploaded dermoscopic image", use_container_width=True)
+        st.markdown('<div class="card">', unsafe_allow_html=True)
+        st.markdown('<div class="card-title">Create New Patient</div>', unsafe_allow_html=True)
+        with st.form("patient_form"):
+            patient_code = st.text_input("Patient Code")
+            patient_name = st.text_input("Patient Name")
+            age = st.number_input("Age", min_value=0, max_value=120, step=1)
+            gender = st.selectbox("Gender", ["Male", "Female", "Other"])
+            create_btn = st.form_submit_button("Create Patient", use_container_width=True)
+
+            if create_btn:
+                ok, msg = create_patient(patient_code, patient_name, int(age), gender)
+                if ok:
+                    st.success(msg)
+                else:
+                    st.error(msg)
         st.markdown('</div>', unsafe_allow_html=True)
 
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
-        st.subheader("Lesion ROI Highlight")
-        st.image(overlay, caption="Lesion-region visualization overlay", use_container_width=True)
-        st.markdown(
-            '<div class="small-note">This overlay highlights the lesion region to support visual assessment.</div>',
-            unsafe_allow_html=True
-        )
+        st.markdown('<div class="card">', unsafe_allow_html=True)
+        st.markdown('<div class="card-title">Search Patient</div>', unsafe_allow_html=True)
+        query = st.text_input("Search by patient code or name")
+        if query:
+            rows = search_patients(query)
+            if rows:
+                for row in rows:
+                    if st.button(f"{row['patient_code']} — {row['full_name']}", key=f"pt_{row['id']}", use_container_width=True):
+                        st.session_state.selected_patient_code = row["patient_code"]
+                        st.rerun()
+            else:
+                st.info("No patient found.")
         st.markdown('</div>', unsafe_allow_html=True)
 
-    with right:
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
-        st.subheader("Primary Output")
-        st.markdown(
-            f'<div class="prediction-box">Prediction: {CLASS_NAMES[pred]}</div>',
-            unsafe_allow_html=True
-        )
+    # -------- CENTER COLUMN --------
+    with center:
+        selected_code = st.session_state.selected_patient_code
+        if selected_code:
+            patient = get_patient_by_code(selected_code)
+            if patient:
+                st.markdown('<div class="card">', unsafe_allow_html=True)
+                st.markdown('<div class="card-title">Patient Summary</div>', unsafe_allow_html=True)
+                st.markdown(f"""
+                <span class="patient-chip">Code: {patient['patient_code']}</span>
+                <span class="patient-chip">Name: {patient['full_name']}</span>
+                <span class="patient-chip">Age: {patient['age']}</span>
+                <span class="patient-chip">Gender: {patient['gender']}</span>
+                """, unsafe_allow_html=True)
+                st.markdown('</div>', unsafe_allow_html=True)
 
-        c1, c2 = st.columns(2)
-        with c1:
-            st.metric("Confidence", f"{confidence:.2f}%")
-        with c2:
-            st.metric("Risk Category", get_risk_label(pred))
-        st.markdown('</div>', unsafe_allow_html=True)
-
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
-        st.subheader("Top Predictions")
-        for i in range(top_idxs.shape[1]):
-            idx = top_idxs[0, i].item()
-            prob = top_probs[0, i].item() * 100
-            st.progress(int(round(prob)))
-            st.write(f"**{i+1}. {CLASS_NAMES[idx]}** — {prob:.2f}%")
-        st.markdown('</div>', unsafe_allow_html=True)
-
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
-        st.subheader("Clinical Interpretation")
-        interpretation = get_interpretation(pred)
-
-        if pred == 2:
-            st.error(interpretation)
-        elif pred == 1:
-            st.warning(interpretation)
+                st.markdown('<div class="card">', unsafe_allow_html=True)
+                st.markdown('<div class="card-title">Past Reports</div>', unsafe_allow_html=True)
+                reports = get_reports_for_patient(patient["id"])
+                if reports:
+                    for r in reports:
+                        st.markdown(f"""
+                        <div class="report-card">
+                            <b>{r['prediction']}</b> • {r['confidence']:.2f}%<br>
+                            <span class="small-muted">{r['created_at']} • by {r['doctor_name']}</span><br>
+                            <span class="small-muted">{r['recommendation']}</span>
+                        </div>
+                        """, unsafe_allow_html=True)
+                else:
+                    st.info("No past reports available.")
+                st.markdown('</div>', unsafe_allow_html=True)
         else:
-            st.success(interpretation)
+            st.markdown('<div class="card">', unsafe_allow_html=True)
+            st.markdown('<div class="card-title">Patient Summary</div>', unsafe_allow_html=True)
+            st.info("Select a patient to view patient data and reports.")
+            st.markdown('</div>', unsafe_allow_html=True)
 
-        st.markdown(
-            '<div class="small-note">Use this output alongside dermoscopic examination and clinician judgment.</div>',
-            unsafe_allow_html=True
-        )
-        st.markdown('</div>', unsafe_allow_html=True)
+    # -------- RIGHT COLUMN --------
+    with right:
+        selected_code = st.session_state.selected_patient_code
+        if selected_code:
+            patient = get_patient_by_code(selected_code)
+            if patient:
+                st.markdown('<div class="card">', unsafe_allow_html=True)
+                st.markdown('<div class="card-title">Analyze Image</div>', unsafe_allow_html=True)
 
+                file = st.file_uploader("Upload dermoscopic image", type=["jpg", "jpeg", "png"])
+
+                if file is not None:
+                    img = Image.open(file).convert("RGB")
+                    x = transform(img).unsqueeze(0).to(device)
+
+                    with torch.no_grad():
+                        output = model(x)
+                        probs = torch.softmax(output, dim=1)
+                        pred = torch.argmax(probs, dim=1).item()
+                        confidence = probs[0, pred].item() * 100
+                        top_probs, top_idxs = torch.topk(probs, min(3, probs.shape[1]))
+
+                    cam = generate_lesion_roi(img)
+                    lesion_found, active_area, mean_activation = lesion_present_from_roi(cam)
+
+                    orig = np.array(img.resize((224, 224)))
+                    heatmap = cv2.applyColorMap(np.uint8(255 * cam), cv2.COLORMAP_JET)
+                    heatmap = cv2.cvtColor(heatmap, cv2.COLOR_BGR2RGB)
+                    overlay = np.uint8(0.6 * orig + 0.4 * heatmap)
+
+                    img_col1, img_col2 = st.columns(2)
+                    with img_col1:
+                        st.image(img, caption="Uploaded Image", use_container_width=True)
+                    with img_col2:
+                        st.image(overlay, caption="Lesion ROI Highlight", use_container_width=True)
+
+                    # ---------- CASE 1: NO CLEAR LESION ----------
+                    if not lesion_found:
+                        st.metric("Primary Prediction", "No clear lesion detected")
+                        st.metric("Confidence", "N/A")
+                        st.metric("Risk Category", "Not Applicable")
+
+                        st.warning(
+                            "No clear lesion region detected. Please upload a focused dermoscopic lesion image."
+                        )
+
+                        st.write("**ROI Quality Check**")
+                        st.write(f"- Active ROI area: {active_area:.4f}")
+                        st.write(f"- Mean ROI activation: {mean_activation:.4f}")
+
+                    else:
+                        # ---------- CASE 2: LESION FOUND ----------
+                        if confidence < 60:
+                            recommendation = get_uncertain_interpretation()
+                            risk_label = "Uncertain"
+                            prediction_label = "Uncertain lesion classification"
+                        else:
+                            recommendation = get_interpretation(pred)
+                            risk_label = get_risk_label(pred)
+                            prediction_label = CLASS_NAMES[pred]
+
+                        met1, met2 = st.columns(2)
+                        with met1:
+                            st.metric("Primary Prediction", prediction_label)
+                        with met2:
+                            st.metric("Confidence", f"{confidence:.2f}%")
+
+                        st.metric("Risk Category", risk_label)
+
+                        st.write("**Top Predictions**")
+                        for i in range(top_idxs.shape[1]):
+                            idx = top_idxs[0, i].item()
+                            prob = top_probs[0, i].item() * 100
+                            st.progress(int(round(prob)))
+                            st.write(f"{i+1}. **{CLASS_NAMES[idx]}** — {prob:.2f}%")
+
+                        st.write("**Clinical Interpretation**")
+                        if confidence < 60:
+                            st.warning(recommendation)
+                        elif pred == 2:
+                            st.error(recommendation)
+                        elif pred == 1:
+                            st.warning(recommendation)
+                        else:
+                            st.success(recommendation)
+
+                        if st.button("Save Report", use_container_width=True):
+                            save_report(
+                                doctor_id=doctor["id"],
+                                patient_id=patient["id"],
+                                prediction=prediction_label,
+                                confidence=float(confidence),
+                                recommendation=recommendation
+                            )
+                            st.success("Report saved successfully.")
+                            st.rerun()
+
+                else:
+                    st.info("Upload an image to begin analysis.")
+
+                st.markdown('</div>', unsafe_allow_html=True)
+        else:
+            st.markdown('<div class="card">', unsafe_allow_html=True)
+            st.markdown('<div class="card-title">Analyze Image</div>', unsafe_allow_html=True)
+            st.info("Select a patient first to upload an image and generate a report.")
+            st.markdown('</div>', unsafe_allow_html=True)
+
+# ---------------- ROUTER ----------------
+if not st.session_state.logged_in:
+    auth_screen()
 else:
-    st.info("Upload a dermoscopic image to begin analysis.")
-
-# ---------------- FOOTER ----------------
-st.markdown("---")
+    main_app()
