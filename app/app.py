@@ -9,10 +9,10 @@ import streamlit as st
 import torch
 import numpy as np
 import cv2
+from html import escape
 from PIL import Image
-from torchvision import transforms
 
-from src.model import get_model
+from src.ensemble_inference import FrozenSkinLesionEnsemble, CLASS_NAMES
 from src.auth_db import (
     init_db,
     register_doctor,
@@ -155,26 +155,16 @@ html, body, [class*="css"]  {
 </style>
 """, unsafe_allow_html=True)
 
-# ---------------- MODEL CONFIG ----------------
-device = "cuda" if torch.cuda.is_available() else "cpu"
-CLASS_NAMES = ["Benign", "Non-melanoma", "Melanoma"]
+# ---------------- FINAL FROZEN ENSEMBLE ----------------
+# Loads only when an image is uploaded, so login and patient management work
+# even if the locally stored model weights are temporarily unavailable.
+@st.cache_resource(show_spinner="Loading final DenseNet121 + MSFE-CBAM ensemble...")
+def load_ensemble():
+    return FrozenSkinLesionEnsemble()
 
-@st.cache_resource
-def load_model():
-    model = get_model(num_classes=3)
-    model.load_state_dict(
-        torch.load("models/best.pth", map_location=device, weights_only=True)
-    )
-    model.to(device)
-    model.eval()
-    return model
-
-model = load_model()
-
-transform = transforms.Compose([
-    transforms.Resize((224, 224)),
-    transforms.ToTensor()
-])
+# IMPORTANT: normalized adjusted decision scores are not calibrated
+# probabilities. 60% is an optional UI heuristic, not a clinical cut-off.
+UNCERTAIN_SCORE_HEURISTIC = 0.60
 
 # ---------------- ROI FUNCTION ----------------
 def generate_lesion_roi(img_pil):
@@ -298,8 +288,8 @@ def main_app():
     doctor = st.session_state.doctor
 
     render_header(
-        "Clinical Skin Lesion Classification System",
-        f"Logged in as Dr. {doctor['full_name']} • AI-assisted prediction, lesion-region visualization, and patient report storage"
+        "Skin Lesion Classification — Research Ensemble",
+        f"Logged in as Dr. {escape(str(doctor['full_name']))} • DenseNet121 + MSFE-CBAM • research-only decision support"
     )
 
     # -------- SIDEBAR --------
@@ -362,10 +352,10 @@ def main_app():
                 st.markdown('<div class="card">', unsafe_allow_html=True)
                 st.markdown('<div class="card-title">Patient Summary</div>', unsafe_allow_html=True)
                 st.markdown(f"""
-                <span class="patient-chip">Code: {patient['patient_code']}</span>
-                <span class="patient-chip">Name: {patient['full_name']}</span>
-                <span class="patient-chip">Age: {patient['age']}</span>
-                <span class="patient-chip">Gender: {patient['gender']}</span>
+                <span class="patient-chip">Code: {escape(str(patient['patient_code']))}</span>
+                <span class="patient-chip">Name: {escape(str(patient['full_name']))}</span>
+                <span class="patient-chip">Age: {escape(str(patient['age']))}</span>
+                <span class="patient-chip">Gender: {escape(str(patient['gender']))}</span>
                 """, unsafe_allow_html=True)
                 st.markdown('</div>', unsafe_allow_html=True)
 
@@ -376,9 +366,9 @@ def main_app():
                     for r in reports:
                         st.markdown(f"""
                         <div class="report-card">
-                            <b>{r['prediction']}</b> • {r['confidence']:.2f}%<br>
-                            <span class="small-muted">{r['created_at']} • by {r['doctor_name']}</span><br>
-                            <span class="small-muted">{r['recommendation']}</span>
+                            <b>{escape(str(r['prediction']))}</b> • Stored score: {r['confidence']:.2f}% (check report method)<br>
+                            <span class="small-muted">{escape(str(r['created_at']))} • by {escape(str(r['doctor_name']))}</span><br>
+                            <span class="small-muted">{escape(str(r['recommendation']))}</span>
                         </div>
                         """, unsafe_allow_html=True)
                 else:
@@ -399,18 +389,25 @@ def main_app():
                 st.markdown('<div class="card">', unsafe_allow_html=True)
                 st.markdown('<div class="card-title">Analyze Image</div>', unsafe_allow_html=True)
 
+                st.caption("Final frozen ensemble: DenseNet121 (300×300) + EfficientNet-B4/MSFE/CBAM (224×224). Scores are not calibrated probabilities.")
                 file = st.file_uploader("Upload dermoscopic image", type=["jpg", "jpeg", "png"])
 
                 if file is not None:
                     img = Image.open(file).convert("RGB")
-                    x = transform(img).unsqueeze(0).to(device)
+                    try:
+                        ensemble = load_ensemble()
+                        result = ensemble.predict(img)
+                    except (FileNotFoundError, RuntimeError, OSError) as exc:
+                        st.error(f"Final ensemble could not be loaded or evaluated: {exc}")
+                        st.info("Verify both final .pth checkpoints are present in the local models folder. The old CBAM checkpoint must NOT be used as a substitute.")
+                        st.stop()
 
-                    with torch.no_grad():
-                        output = model(x)
-                        probs = torch.softmax(output, dim=1)
-                        pred = torch.argmax(probs, dim=1).item()
-                        confidence = probs[0, pred].item() * 100
-                        top_probs, top_idxs = torch.topk(probs, min(3, probs.shape[1]))
+                    pred = result["class_index"]
+                    scores = result["adjusted_scores"]
+                    display_score = float(scores[pred] * 100.0)
+                    ranked_indices = np.argsort(scores)[::-1]
+                    # Heuristic warning is separate from the model's prediction.
+                    score_flag = float(scores[pred]) < UNCERTAIN_SCORE_HEURISTIC
 
                     cam = generate_lesion_roi(img)
                     lesion_found, active_area, mean_activation = lesion_present_from_roi(cam)
@@ -426,65 +423,73 @@ def main_app():
                     with img_col2:
                         st.image(overlay, caption="Lesion ROI Highlight", use_container_width=True)
 
-                    # ---------- CASE 1: NO CLEAR LESION ----------
+                    # The ROI check is a separate unvalidated image-quality
+                    # heuristic. It does not change the frozen model weights.
                     if not lesion_found:
-                        st.metric("Primary Prediction", "No clear lesion detected")
-                        st.metric("Confidence", "N/A")
-                        st.metric("Risk Category", "Not Applicable")
-
+                        st.metric("Primary Prediction", "ROI check inconclusive")
+                        st.metric("Adjusted score", "N/A")
+                        st.metric("Application Category", "Manual review")
                         st.warning(
-                            "No clear lesion region detected. Please upload a focused dermoscopic lesion image."
+                            "The heuristic ROI check did not find a clear lesion region. "
+                            "Please use a focused dermoscopic image and review manually."
                         )
-
                         st.write("**ROI Quality Check**")
                         st.write(f"- Active ROI area: {active_area:.4f}")
                         st.write(f"- Mean ROI activation: {mean_activation:.4f}")
-
                     else:
-                        # ---------- CASE 2: LESION FOUND ----------
-                        if confidence < 60:
-                            recommendation = get_uncertain_interpretation()
-                            risk_label = "Uncertain"
-                            prediction_label = "Uncertain lesion classification"
-                        else:
-                            recommendation = get_interpretation(pred)
-                            risk_label = get_risk_label(pred)
-                            prediction_label = CLASS_NAMES[pred]
+                        prediction_label = CLASS_NAMES[pred]
+                        risk_label = get_risk_label(pred)
+                        recommendation = get_interpretation(pred)
 
                         met1, met2 = st.columns(2)
                         with met1:
-                            st.metric("Primary Prediction", prediction_label)
+                            st.metric("Ensemble Prediction", prediction_label)
                         with met2:
-                            st.metric("Confidence", f"{confidence:.2f}%")
+                            st.metric("Adjusted Decision Score", f"{display_score:.2f}%")
+                        st.caption(
+                            "The score is the normalized class-adjusted ensemble output; "
+                            "it is NOT a calibrated probability or medical confidence."
+                        )
+                        st.metric("Application Category (not clinical risk)", risk_label)
 
-                        st.metric("Risk Category", risk_label)
+                        st.write("**Class-specific adjusted scores**")
+                        for rank, idx in enumerate(ranked_indices, start=1):
+                            score_pct = float(scores[idx] * 100)
+                            st.progress(int(round(score_pct)))
+                            st.write(f"{rank}. **{CLASS_NAMES[idx]}** — {score_pct:.2f}%")
 
-                        st.write("**Top Predictions**")
-                        for i in range(top_idxs.shape[1]):
-                            idx = top_idxs[0, i].item()
-                            prob = top_probs[0, i].item() * 100
-                            st.progress(int(round(prob)))
-                            st.write(f"{i+1}. **{CLASS_NAMES[idx]}** — {prob:.2f}%")
-
-                        st.write("**Clinical Interpretation**")
-                        if confidence < 60:
-                            st.warning(recommendation)
-                        elif pred == 2:
+                        st.write("**Interpretation — research demonstration only**")
+                        if score_flag:
+                            st.warning(
+                                "The top adjusted score is below the app's 60% display heuristic; "
+                                "the classifier still predicts the class shown above. "
+                                "This threshold is NOT medically validated."
+                            )
+                        if pred == 2:
                             st.error(recommendation)
                         elif pred == 1:
                             st.warning(recommendation)
                         else:
-                            st.success(recommendation)
+                            st.info(recommendation)
+                        st.caption(
+                            "This system is for retrospective research demonstration, "
+                            "not diagnosis, triage, or exclusion of cancer."
+                        )
 
                         if st.button("Save Report", use_container_width=True):
                             save_report(
                                 doctor_id=doctor["id"],
                                 patient_id=patient["id"],
                                 prediction=prediction_label,
-                                confidence=float(confidence),
-                                recommendation=recommendation
+                                # Legacy database column is named 'confidence'.
+                                # New rows store *adjusted score* instead.
+                                confidence=display_score,
+                                recommendation=(
+                                    "FINAL ENSEMBLE | Adjusted decision score (NOT calibrated "
+                                    "probability/confidence). " + recommendation
+                                ),
                             )
-                            st.success("Report saved successfully.")
+                            st.success("Research demonstration report saved.")
                             st.rerun()
 
                 else:
